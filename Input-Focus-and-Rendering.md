@@ -43,6 +43,69 @@ While a control holds capture, `UIManager` routes movement and the release strai
 hit test, past the vanilla dialog check and past every other dialog. Capture is released
 automatically when the dialog hides.
 
+## Keyboard
+
+Every `UIControl` also exposes `KeyDown`, `KeyUp`, `GotFocus` and `LostFocus`. A control that the
+player operates sets `IsFocusable`; decoration leaves it off and stays out of the tab order.
+
+```csharp
+var button = new ButtonControl { Text = "Save" };   // focusable already
+myPanel.IsFocusable = false;                        // containers are not
+```
+
+| key | what it does |
+|---|---|
+| Tab / Shift+Tab | next / previous focusable control, wrapping at the ends |
+| Down / Up | the same movement - in a stacking layout it is the same axis |
+| Enter / Space | `PerformClick()` on the focused control, which raises `Clicked` |
+| Escape | closes the dialog, unless `CloseOnEscape` is off |
+
+![Three buttons: plain, focused with a ring, and hovered](https://raw.githubusercontent.com/DrakenRolle/ModernVintageGUI/master/docs/images/readme-keyboard-focus.png)
+
+Hover and focus are separate states and a control can be in both, so they must not write to the
+same colour. `ButtonControl` keeps them apart by giving the ring its own overlay rectangle;
+`ContextMenuItem` has only one highlight and drives it from both flags.
+
+### Tab order
+
+The order of the tree, depth first: a control comes before its children and before its later
+siblings. In a stacking layout that is the same as reading the dialog top to bottom, left to right,
+so there is no second ordering to maintain - moving a control in the tree moves it in the tab order.
+
+`UIControl.FocusableControls(root)` and `UIControl.NextFocusable(root, current, backwards)` are
+static and take the root, so `ZLayoutHarness` checks the order without a dialog and therefore
+without the game.
+
+### Which keys are consumed
+
+Only the ones that actually did something. That is not politeness - `TriggerKeyDown` runs ahead of
+the vanilla hotkey manager, so consuming a key we have no use for would stop the player from
+opening their inventory while a dialog is on screen.
+
+Nothing is focused when a dialog opens, so a fresh dialog costs the player Escape and Tab and
+nothing else. Enter and Space only become ours once they have tabbed into it or clicked a control.
+
+`WantsAllKeyboardInput` is the override for a control that wants everything anyway - a text field.
+Escape stays exempt from it, otherwise a text field would trap the player in the dialog.
+
+### Where a text field gets stuck
+
+`ClientMain.OnKeyPress` - the one carrying typed characters with the keyboard layout applied, so
+umlauts and dead keys - has no `TriggerKeyPress` and never touches `IClientEventAPI`:
+
+```csharp
+public void OnKeyPress(KeyEvent eventArgs)
+{
+    ...
+    for (int i = 0; i < array.Length; i++)
+    {
+        array[i].OnKeyPress(eventArgs);
+```
+
+`KeyDown` carries a `KeyChar`, but it comes from the raw key rather than from the layout, so it is
+not usable for text. Real text input therefore needs a second Harmony patch on that method.
+Everything above works without one.
+
 ## UIManager
 
 One per client session, created by the framework mod. It routes mouse input into the open dialogs
@@ -54,11 +117,24 @@ own freshly allocated `MouseEvent`, so setting `Handled` there cannot stop the g
 processing the click. `ClientMain` triggers the event API *before* forwarding to its client systems
 and aborts as soon as `Handled` is set, so that is the only hook that can actually swallow input.
 
-Routing order per event:
+Routing order per mouse event:
 
 1. a dialog holding mouse capture, if any - it gets everything
 2. popups that should be dismissed, topmost first, stopping at the first dialog the click landed in
 3. the dialog under the cursor, topmost first
+
+Keys go through `api.Event.KeyDown` / `KeyUp` and follow the same idea, but there is no cursor to
+ask, so ownership is decided per dialog rather than per point:
+
+1. an open popup - it is transient and drawn on top, and Escape has to close it before it closes
+   the dialog underneath. Deepest first, so Escape in a cascade closes one sub menu per press
+2. the focused dialog - the same one that draws above the vanilla GUI
+3. nobody. With none of ours focused the player clicked a vanilla window or is looking at the
+   world, and the keyboard is not ours to take
+
+One consequence to know about: focus only changes on a click, and there is no event for a vanilla
+dialog opening. Open one of our dialogs, then open the inventory on top of it, and Escape still
+closes ours - clicking the inventory first hands focus over.
 
 ### Why you must not set this up yourself
 

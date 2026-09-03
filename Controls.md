@@ -38,6 +38,10 @@ dialog.Show();
 | `CloseOnOutsideClick` | dismiss when a button goes down outside. What makes a popup a popup |
 | `PrefersUngrabbedMouse` | keep the cursor free while open (default on) |
 | `IsFocused` | set by the `UIManager`; decides whether the dialog draws above vanilla |
+| `CloseOnEscape` | close on Escape (default on). Off also stops the key being consumed |
+| `FocusedControl` | the control inside this dialog that receives keys, or null |
+| `FocusControl(c)` | move the keyboard focus. Pass null to take it away from everything |
+| `MoveFocus(backwards)` | what Tab and Shift+Tab do; false when nothing is focusable |
 | `Layer` | `Normal` or `Overlay`, fixed at construction |
 | `CaptureMouse()` / `ReleaseMouseCapture()` | see [Mouse capture](Input-Focus-and-Rendering) |
 
@@ -66,6 +70,14 @@ The base class. Useful members beyond the layout ones already covered:
 | `GetScreenPosition()` | dialog local position plus the dialog position |
 | `ContainsLocalPoint(x, y)` | bounds test in dialog local space |
 | `PerformLayout()` | full pass, call it on a root |
+| `IsFocusable` | in the tab order and clickable into focus. Off by default |
+| `HasKeyboardFocus` | read-only; owned by the dialog's `FocusControl` |
+| `WantsAllKeyboardInput` | override to take every key while focused, e.g. a text field |
+| `PerformClick()` | raise `Clicked` without a mouse - what Enter and Space do |
+
+Events: `Clicked`, `Enter`, `Exit`, `MouseDown`, `MouseUp`, `MouseMove`, `MouseWheel`, `KeyDown`,
+`KeyUp`, `GotFocus`, `LostFocus`. Mouse coordinates in the arguments are screen coordinates, while
+`Position` and `Size` are dialog local.
 
 Building a subtree before adding it to a dialog is fine - `Dialog` simply returns null until it is
 attached, and the layout wires everything up on the next pass.
@@ -146,6 +158,12 @@ With the cursor on the first one:
 A button is an atomic hit target - its parts never receive the events themselves - and it forces
 its parts to its own size in three layout overrides, which is the pattern to copy for any composite.
 
+It is focusable, so Tab reaches it and Enter or Space raises the same `Clicked` you subscribed to.
+Focus draws a fourth overlay in the game's highlight colour rather than changing one of the
+existing borders, because a button can be hovered and focused at once:
+
+![Three buttons: plain, focused with a ring, and hovered](https://raw.githubusercontent.com/DrakenRolle/ModernVintageGUI/master/docs/images/readme-keyboard-focus.png)
+
 For a fixed size, assign it and turn auto-sizing off. A `PointD(0, 0)` passed to a constructor makes
 a control auto-sizing rather than zero sized:
 
@@ -224,6 +242,16 @@ event comes **before** the close, so a handler can still inspect the open menu.
 An entry with children is not a command: it opens its sub menu and never raises `Activated`.
 Clicking the opener again closes the menu, because `UIManager` consumes that click for the
 dismissal.
+
+### Keyboard
+
+An open menu owns the keyboard, so the arrow keys or Tab walk the entries, Enter picks one and
+Escape closes it - one level per press in a cascade, innermost first.
+
+Hovering an entry also moves the keyboard selection. Without that the two could point at different
+entries and Enter would pick the one the player is not looking at. It is also why an entry has one
+highlight fed by both states rather than one each: the mouse leaving the menu must not unlight the
+entry the keyboard is on.
 
 ### Styling
 

@@ -10,7 +10,7 @@ positioning, sizing and order - the way WinForms, WPF or UWP work, rather than h
 | page | what is in it |
 |---|---|
 | [Layout and Scaling](Layout-and-Scaling) | the two layout passes, the three sizes, stacking, margins, GUI scale |
-| [Input, Focus and Rendering](Input-Focus-and-Rendering) | events, mouse capture, focus driven z-order, depth |
+| [Input, Focus and Rendering](Input-Focus-and-Rendering) | events, mouse capture, keyboard focus, focus driven z-order, depth |
 | [Controls](Controls) | every control in detail |
 | [Writing a Custom Control](Writing-a-Custom-Control) | the rules a control has to follow |
 
