@@ -1,0 +1,157 @@
+# Input, Focus and Rendering
+
+## Events
+
+Every `UIControl` exposes `Clicked`, `Enter`, `Exit`, `MouseDown`, `MouseUp`, `MouseMove` and
+`MouseWheel`. `Clicked` only fires when press and release happened on the same control.
+
+```csharp
+button.Enter   += (s, e) => { /* hover in  */ };
+button.Exit    += (s, e) => { /* hover out */ };
+button.Clicked += (s, e) => { /* e.X, e.Y, e.Button */ };
+```
+
+Coordinates in the arguments are **screen** coordinates, while `Position` and `Size` are dialog
+local.
+
+### Atomic hit targets
+
+A composite control that should behave as one piece overrides `HitTestRecursive` to return itself.
+Without it the hit test descends into its parts, and they receive the events instead - the control
+never lights up and never fires:
+
+```csharp
+protected override UIControl? HitTestRecursive(UIControl control, double localX, double localY)
+{
+    return control.ContainsLocalPoint(localX, localY) ? control : null;
+}
+```
+
+`ButtonControl`, `ContextMenuItem` and `TitleBarControl` all do this.
+
+### Mouse capture
+
+Anything that is dragged needs capture, because the cursor leaves the control almost immediately:
+
+```csharp
+Dialog?.CaptureMouse(this);      // on MouseDown
+// ... every MouseMove now arrives here, wherever the cursor is
+Dialog?.ReleaseMouseCapture();   // on MouseUp
+```
+
+While a control holds capture, `UIManager` routes movement and the release straight to it - past the
+hit test, past the vanilla dialog check and past every other dialog. Capture is released
+automatically when the dialog hides.
+
+## UIManager
+
+One per client session, created by the framework mod. It routes mouse input into the open dialogs
+and owns focus.
+
+Input goes through `api.Event.MouseDown` / `MouseUp` / `MouseMove` / `MouseWheelMove`, **not**
+through `ClientPlatformWindows.mouseEventHandlers`. The platform hands every entry in that list its
+own freshly allocated `MouseEvent`, so setting `Handled` there cannot stop the game from also
+processing the click. `ClientMain` triggers the event API *before* forwarding to its client systems
+and aborts as soon as `Handled` is set, so that is the only hook that can actually swallow input.
+
+Routing order per event:
+
+1. a dialog holding mouse capture, if any - it gets everything
+2. popups that should be dismissed, topmost first, stopping at the first dialog the click landed in
+3. the dialog under the cursor, topmost first
+
+### Why you must not set this up yourself
+
+MVS_UI needs two things per client session, and its own `ModSystem` does both:
+
+```csharp
+// this is the framework's job, not yours
+harmony = new Harmony(HarmonyId);
+harmony.PatchAll(typeof(ModernVintageGUIModSystem).Assembly);
+
+uiManager = new UIManager(api);
+```
+
+**Harmony patches are process-wide.** Once `ClientMain.UpdateFreeMouse` is patched it is patched for
+every caller in the game - there is no per-mod scope. The single patch MVS_UI applies already covers
+every mod that uses it.
+
+If several mods each did this anyway, you would get one Harmony instance per mod registering the
+same prefix on the same method, and one `UIManager` per mod all subscribed to the same mouse events
+while `UIManager.Current` - a static - only ever points at the last one created.
+
+Bundling a copy of the assembly is worse. The game loads mod assemblies per path
+(`Assembly.UnsafeLoadFrom`), so two copies mean two sets of types with the same names: `UIControl`
+from copy A is not the same type as `UIControl` from copy B, each copy has its own static
+`UIManager.Current`, its own patch and its own dialog registry. Depend on the mod, do not ship
+the DLL.
+
+### The mouse grab
+
+`ClientMain.UpdateFreeMouse()` recomputes `MouseGrabbed` once per rendered frame purely from the
+number of open **vanilla** `GuiDialog`s. A custom dialog does not count, so the game re-grabs the
+cursor on the next frame. `ClientMainUpdateFreeMousePatch` is a Harmony **prefix** that replaces the
+method while one of our dialogs is open.
+
+It has to replace rather than correct it: both `MouseGrabbed` setters have side effects on every
+change of value - the platform warps the cursor to the window center, and `ClientMain` drops the
+item held on the mouse - so flipping the value back in a postfix would fire those twice per frame.
+
+## Focus and z-order
+
+Focus follows the same rule the game applies to its own windows: **whoever is drawn on top gets the
+click.** Clicking one of our dialogs focuses it and brings it above the vanilla GUI; clicking a
+vanilla window that covers us drops our focus and we go back below it. A dialog that just opened is
+focused.
+
+Two independent things decide what ends up on top.
+
+### Render order
+
+Vanilla registers its whole GUI - dialogs and HUDs - in one renderer at `1.0` in the Ortho stage.
+Each dialog of ours registers **two** renderers, one below that band and one above it, and exactly
+one of them draws per frame depending on `IsFocused`.
+
+| | Normal | Overlay |
+|---|---|---|
+| unfocused (below vanilla) | 0.5 | 0.6 |
+| **vanilla GUI** | **1.0** | |
+| focused (above vanilla) | 1.1 | 1.2 |
+
+It has to be two registrations rather than one whose order changes: the game sorts its renderer list
+when a renderer is registered and never re-sorts it, so moving a dialog between bands would mean
+unregistering and registering again in the middle of input handling, while the render loop may be
+walking that very list.
+
+That is also why `DialogRenderLayer` is a constructor argument and not a property.
+
+### Depth
+
+Render order alone does not decide what is visible. The Ortho stage runs with the depth test on and
+`GlDepthFunc(Lequal)`, and `ClientMain.OrthoMode` moves the model to `z = -19849` in a frustum of
+0.4 to 20001 - so a **larger z is nearer**. Vanilla stacks its dialogs with
+`GlTranslate(0, 0, ZSize)` at `ZSize = 150` each, plus the offsets its elements add on top.
+
+`IRenderAPI.RenderTexture` defaults to `z = 50`, which is behind almost all of the vanilla GUI. Our
+renderer therefore passes an explicit z:
+
+| state | z |
+|---|---|
+| unfocused | 50 - a vanilla dialog covers us |
+| focused | 10000 - clear of anything vanilla stacks |
+| overlay (popups) | 10100 - above the dialog it belongs to |
+
+A focused dialog therefore also covers the HUD elements, because vanilla draws dialogs and HUDs in
+the same renderer.
+
+## Rendering
+
+The whole control tree draws itself onto **one** Cairo surface, which is uploaded to a single GL
+texture once per refresh. Controls draw into the shared surface in `GenerateRenderData` and must not
+upload anything themselves.
+
+One constraint follows from `RectangleControl`'s border blur: `SurfaceTransformBlur` works in
+absolute surface pixels and does not see the context transform, so a control tree always has to be
+drawn at the origin of its own surface. Compositing several trees onto a shared canvas with a
+translate smears the blur across the neighbours - render each to its own surface and composite the
+surfaces instead.
