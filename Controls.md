@@ -19,6 +19,7 @@ Every control in the framework. For the rules behind sizes and positions see
 * [ColorPickerControl](#colorpickercontrol)
 * [DropdownControl and DropdownItem](#dropdowncontrol-and-dropdownitem)
 * [ItemTypeSelectorControl](#itemtypeselectorcontrol)
+* [PixelCanvasControl](#pixelcanvascontrol)
 * [InventoryGridControl and ItemSlotControl](#inventorygridcontrol-and-itemslotcontrol)
 * [PopupHost](#popuphost)
 * [GuiIcons](#guiicons)
@@ -63,7 +64,10 @@ The constructor forces `Padding = 10`. Set it to 0 when the dialog has a title b
 content in a padded container instead - see [TitleBarControl](#titlebarcontrol).
 
 **Dispose it.** The constructor registers renderers with the game; dropping a dialog without
-`Dispose()` leaks those and its GL texture.
+`Dispose()` leaks those and its GL texture. Disposing it also disposes every control in the tree
+that has something to let go of - a dropdown owns a popup, a pixel canvas owns an image the size of
+itself - so the tree is the dialog to look after and not each control in it. Disposing one of them
+by hand as well is harmless.
 
 ---
 
@@ -647,6 +651,148 @@ things and only share a look.
 
 ---
 
+## PixelCanvasControl
+
+A grid of coloured pixels the player can paint in, in the spirit of r/place.
+
+```csharp
+var canvas = new PixelCanvasControl(columns: 32, rows: 32, unscaledPixelSize: 8);
+
+canvas.SetPixel(4, 2, new ElementColor(220, 60, 60, 255));
+
+canvas.DrawMode = true;                                  // let the player paint
+canvas.DrawColor = new ElementColor(60, 120, 220, 255);
+canvas.PixelPainted += (s, e) => Send(e.X, e.Y, e.Color);
+```
+
+| member | meaning |
+|---|---|
+| `Columns`, `Rows` | the size of the canvas in pixels |
+| `UnscaledPixelSize` | how wide one of them is, in author units |
+| `PixelSize` | what that comes to in screen pixels: whole pixels, never below one |
+| `Resize(columns, rows)` | keeps what still fits |
+| `SetPixel(x, y, colour)`, `GetPixel(x, y)` | one pixel; out of range is ignored, not thrown at |
+| `SetPixels(x, y, block)` | a rectangle, indexed `[row, column]` the way a picture reads |
+| `SetPixels(colours)`, `ToArray()` | the whole canvas as one row major array, for sending it somewhere |
+| `Fill(colour)`, `Clear()` | |
+| `TryGetPixelAt(screenX, screenY, out x, out y)` | which pixel a point on the screen is over |
+| `SetPixelAtScreen(screenX, screenY, colour)` | |
+| `DrawImage(asset, x, y, width, height)` | stamp an image, scaled down to that many pixels |
+| `DrawIcon(name, x, y, width, height, colour)` | the same for one of the game's [icons](#guiicons) |
+| `DrawMode`, `DrawColor`, `PaintButton` | painting by the player. Off by default; the right button |
+| `ShowGrid`, `GridColor` | lines between the pixels, drawn only while there is room for them |
+| `PixelPainted` | every pixel that changed, with `ByPlayer` saying who changed it |
+| `SetHighlight`, `HighlightAreaAt`, `ClearHighlight` | an outline around an area - see below |
+| `GetArea(x, y, colorSensitive)`, `AreConnected(pixels)` | which pixels belong together |
+| `ToImageSurface(scale)`, `SavePng(path, scale)`, `ToArgb()` | the picture, out |
+
+A pixel is `UnscaledPixelSize` author units across, so it grows with the GUI scale like everything
+else - down to a floor of **one screen pixel**, because below that it is not a pixel any more. It is
+also rounded to whole screen pixels: a fractional size has Cairo smear one canvas pixel across two
+screen ones, and the whole point of this control is that they stay square and hard edged.
+
+### Outlining an area
+
+```csharp
+canvas.HighlightColor = new ElementColor(255, 240, 150, 255);   // changeable at any time
+canvas.HighlightAreaAt(x, y);                                   // outline what the mouse is over
+```
+
+| member | meaning |
+|---|---|
+| `SetHighlight(pixels, colorSensitive)` | outline this set. false, and nothing changes, when it does not hang together |
+| `HighlightAreaAt(x, y, colorSensitive)` | `GetArea` and `SetHighlight` in one, for a hover |
+| `ClearHighlight()`, `HasHighlight`, `HighlightedArea` | |
+| `HighlightColor` | changing it repaints straight away |
+| `UnscaledHighlightWidth` | how thick the line is. Never thicker than a third of a pixel |
+| `GetArea(x, y, colorSensitive)` | the area a pixel belongs to |
+| `AreConnected(pixels)` | static: whether a set hangs together at all |
+
+The pixels of an area have to **hang together edge to edge**. Two that meet only at a corner are
+two areas - which is the same rule the outline is drawn by, so a diagonal line is a row of single
+pixels and looks like one. Colour does not come into it unless you ask for `colorSensitive`, and
+then every pixel of the area has to be the same colour as well.
+
+The line runs along the **inside** of the area's border, and there are no lines between two pixels
+of it: for every pixel, only the sides facing out of the area are drawn. Twenty pixels come out as
+one shape rather than twenty squares, and that falls out of the rule instead of needing a pass to
+rub the inner lines out afterwards.
+
+The fiddly part is where the segments end. Where two drawn sides meet at a corner of the area, both
+stop at the inset and meet exactly; where a side carries on into the next pixel of the area, the
+line runs to the pixel boundary so the two join seamlessly. Get that wrong and the outline has
+either notches at its corners or stubs poking inwards.
+
+`SetHighlight` refuses a set with a gap in it rather than drawing a broken outline, and leaves the
+one that was there.
+
+### Finding an area
+
+```csharp
+Vec2i[] line = canvas.GetArea(x, y);                          // the red line under the mouse
+Vec2i[] blob = canvas.GetArea(x, y, colorSensitive: false);   // everything painted that touches it
+```
+
+`GetArea` walks out from one pixel over its neighbours. Colour sensitive - the usual case - it
+takes pixels of the same colour, so pointing at one pixel of a red line gives back the whole line
+and nothing else. Colour blind it takes anything painted at all, so pointing at a drawing on an
+empty canvas gives back the drawing.
+
+### Getting the picture out
+
+```csharp
+using ImageSurface image = canvas.ToImageSurface(scale: 4);   // yours to dispose
+canvas.SavePng("canvas.png", scale: 8);
+int[] raw = canvas.ToArgb();
+```
+
+`ToImageSurface` gives a fresh image - not the one the control draws from - so keeping it, saving
+it or handing it to `capi.Gui.LoadCairoTexture` cannot pull the canvas out from under itself. The
+scale is whole pixels and nearest neighbour, so a canvas exported at 8 is the same picture with fat
+square pixels rather than a blurred one.
+
+### What it costs to draw
+
+The colours live in an array and are blitted as **one image** scaled with a nearest neighbour
+filter, not as one rectangle per pixel. That is what makes a large canvas affordable: a 200x200
+canvas is forty thousand rectangles per redraw the other way round, and a dialog redraws whenever
+anything in it changes.
+
+The image is only rebuilt from the array when a pixel actually changed, and painting a pixel the
+colour it already is changes nothing - which is also what keeps a stroke from redrawing the dialog
+once per report of the mouse.
+
+### Painting
+
+`DrawMode` is off by default, so a canvas that is only showing something cannot be scribbled on.
+With it on, holding `PaintButton` - the right one, leaving the left for whatever the dialog around
+it wants - paints, and dragging keeps painting.
+
+A drag paints **every pixel between two reports of the mouse**, not only the ones the cursor was
+seen at. A mouse moving quickly reports a handful of positions a second, and painting only those
+leaves a dotted line with holes in it - which reads as a slow computer rather than as a bug, and so
+never gets reported. The stroke also captures the mouse, so leaving the canvas and coming back is
+one stroke and not two.
+
+`PixelPainted` tells you `ByPlayer`. A canvas shared over the network needs that difference: what
+the player did here has to be sent, and what arrived from the server must not be sent straight back.
+
+### Stamping images and icons
+
+```csharp
+canvas.DrawImage(new AssetLocation("mymod:textures/gui/logo.png"), x: 2, y: 2, width: 12, height: 12);
+canvas.DrawIcon(GuiIcons.Dice, x: 20, y: 2, width: 8, height: 8, ElementColor.White);
+```
+
+The scaling is Cairo's, so a picture reduced to twelve pixels across looks reduced rather than
+thrown away. Transparent parts leave what was underneath: a stamp composites, it does not replace
+the rectangle it lands in.
+
+Both need a client, so both return false while the control is not in a dialog that has been shown -
+and both are guarded, because an icon is drawn by whoever registered it and that can be another mod.
+
+---
+
 ## InventoryGridControl and ItemSlotControl
 
 A grid of slots onto a **real** inventory, and the single slot it is built from. Because the
@@ -667,6 +813,7 @@ grid.ItemPutIn += (s, e) => capi.ShowChatMessage(e.After.GetName() + " went in")
 | `SetInventory(access)` | bind it to an inventory. See [Inventories](Inventories) |
 | `Inventory` | what it is bound to, or null |
 | `SingleSlot(name)` | static: the 1x1 case, with its own inventory |
+| `maxSlotStackSize` (ctor) | how much one slot of that inventory holds, on top of the maximum the item itself has. 0 = no cap |
 | `InternalInventoryName(dialog, control)` | the id a grid derives for an inventory of its own |
 | `UnscaledInset` | the room the outermost hover rings need. Part of the content, not padding |
 | `SlotClicked`, `SlotEnter` | the mouse on a slot, with the `ItemSlotControl` and the index |

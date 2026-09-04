@@ -154,6 +154,35 @@ Routing order per mouse event:
 2. popups that should be dismissed, topmost first, stopping at the first dialog the click landed in
 3. the dialog under the cursor, topmost first
 
+### What gets swallowed, and what does not
+
+Only the **press** is swallowed. Movement and the **release** are routed to our controls and then
+handed on to the game with `Handled` cleared, and both had to be learned the hard way.
+
+| event | swallowed? | why |
+|---|---|---|
+| `MouseDown` | yes, when it landed on one of ours | otherwise the click also places a block behind the dialog |
+| `MouseUp` | **never** | `ClientMain` clears `InWorldMouseState` only for an unhandled release |
+| `MouseMove` | **never** | `HudMouseTools` moves the carried stack from its own `OnMouseMove` |
+
+The release is the one that bites hardest, because nothing looks wrong until later:
+
+```csharp
+api.eventapi.TriggerMouseUp(mouseEvent);
+if (mouseEvent.Handled) return true;
+UpdateMouseButtonState(button, InWorldMouseState, value: false);
+```
+
+Swallow it and the game still believes that button is held. Nothing happens while the dialog is
+open - world interaction only runs while the mouse is grabbed - but the moment the dialog closes,
+the mouse is grabbed again and the first frame after that finds a still pressed right button and a
+block under the crosshair. `SystemMouseInWorldInteractions` does what it is told and interacts with
+it. Closing a block's dialog with Escape therefore opened it straight back up, and clicking
+anywhere in the world first "fixed" it - that click's release was the one that got through.
+
+The asymmetry is the rule: **down belongs to whoever was clicked, up belongs to everyone**, because
+everyone has state to let go of.
+
 Keys go through `api.Event.KeyDown` / `KeyUp` and follow the same idea, but there is no cursor to
 ask, so ownership is decided per dialog rather than per point:
 

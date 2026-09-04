@@ -8,6 +8,7 @@ next time.
 
 * [Why the server has to know](#why-the-server-has-to-know)
 * [Creating one](#creating-one)
+* [How much fits in a slot](#how-much-fits-in-a-slot)
 * [Showing it](#showing-it)
 * [Knowing what changed](#knowing-what-changed)
 * [A grid with its own inventory](#a-grid-with-its-own-inventory)
@@ -130,6 +131,39 @@ public override void StartServerSide(ICoreServerAPI api)
 Sizes are registered here and **never taken from the client**. A client that could name a size
 could ask for an inventory of any size it liked. Server code can reach the contents through
 `GetShared(name)` and `GetForPlayer(player, className)`.
+
+### How much fits in a slot
+
+Every one of these takes a per slot limit. It is a cap **on top of** what the item itself allows,
+never instead of it - a slot capped at 16 takes sixteen planks and still only one pickaxe:
+
+```csharp
+var inventory = new ModInventory(4, maxSlotStackSize: 16);
+
+public class BlockEntityMyCrate : ModInventoryBlockEntity
+{
+    public BlockEntityMyCrate() : base(size: 16, inventoryClassName: "mycrate", maxSlotStackSize: 8) { }
+}
+
+inventorySystem.RegisterSharedInventory("guildbank", 32, maxSlotStackSize: 64);
+var access = ModInventoryAccess.ForShared(capi, "guildbank", 32, maxSlotStackSize: 64);
+
+var grid = new InventoryGridControl(2, "loadout", internalInventory: true, slotCount: 4, maxSlotStackSize: 16);
+```
+
+Zero, the default, means no limit of its own.
+
+Nothing enforces it here, and that is the point: the limit sits on the slots as vanilla's own
+`ItemSlot.MaxSlotStackSize`, and the game checks it in all three paths a stack can arrive by - into
+an empty slot, merged onto one that already holds something, and swapped with the stack on the
+cursor. The item's own maximum comes from `Collectible.GetMergableQuantity` and applies
+independently, so the effective limit is the smaller of the two without anyone having to work it
+out.
+
+Because the check lives in the slot it holds on the server as well, which is what makes it a rule
+rather than a hint. Both sides do have to build the inventory with the same number - the server
+from its registration, the client from the access - or the client would show a limit the server
+does not keep and be corrected a moment later.
 
 ## Showing it
 
