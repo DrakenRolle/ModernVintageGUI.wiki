@@ -88,7 +88,7 @@ nothing else. Enter and Space only become ours once they have tabbed into it or 
 `WantsAllKeyboardInput` is the override for a control that wants everything anyway - a text field.
 Escape stays exempt from it, otherwise a text field would trap the player in the dialog.
 
-### Where a text field gets stuck
+### Typed characters
 
 `ClientMain.OnKeyPress` - the one carrying typed characters with the keyboard layout applied, so
 umlauts and dead keys - has no `TriggerKeyPress` and never touches `IClientEventAPI`:
@@ -103,8 +103,39 @@ public void OnKeyPress(KeyEvent eventArgs)
 ```
 
 `KeyDown` carries a `KeyChar`, but it comes from the raw key rather than from the layout, so it is
-not usable for text. Real text input therefore needs a second Harmony patch on that method.
-Everything above works without one.
+not usable for text: it cannot tell an "a" from an "A" and cannot produce an umlaut at all. A text
+field built on it works for ASCII and silently fails for half of Europe.
+
+So typed characters need a patch of their own, and `ClientMainKeyPressPatch` is it - a **prefix**
+that offers the character to the focused control first and returns false when the control took it:
+
+```csharp
+[HarmonyPrefix]
+public static bool Prefix(KeyEvent eventArgs)
+{
+    UIManager? manager = UIManager.Current;
+
+    if (manager == null || eventArgs == null)
+        return true;
+
+    return !manager.HandleKeyPress(eventArgs);   // false skips the original
+}
+```
+
+A prefix rather than a postfix because a key we consumed must not also reach the chat box or fire a
+vanilla hotkey.
+
+The character arrives at the control as `KeyPress`, alongside `KeyDown` and `KeyUp`:
+
+```csharp
+var field = new TextInputControl(_Name: "search");
+field.PlaceholderText = "Search items...";
+field.TextChanged += (s, text) => Filter(text);
+```
+
+`TextInputControl` is the ready-made one - see [Controls](Controls#textinputcontrol). A control of
+your own gets the same event; override `WantsAllKeyboardInput` if it should keep every key while
+focused, so that typing an E does not open the inventory mid-word.
 
 ## UIManager
 
@@ -149,12 +180,25 @@ uiManager = new UIManager(api);
 ```
 
 **Harmony patches are process-wide.** Once `ClientMain.UpdateFreeMouse` is patched it is patched for
-every caller in the game - there is no per-mod scope. The single patch MVS_UI applies already covers
-every mod that uses it.
+every caller in the game - there is no per-mod scope. The patches MVS_UI applies already cover every
+mod that uses it. There are three:
 
-If several mods each did this anyway, you would get one Harmony instance per mod registering the
-same prefix on the same method, and one `UIManager` per mod all subscribed to the same mouse events
-while `UIManager.Current` - a static - only ever points at the last one created.
+| patch | on | why |
+|---|---|---|
+| `ClientMainUpdateFreeMousePatch` | `ClientMain.UpdateFreeMouse` | keep the cursor free while one of our dialogs is open |
+| `ClientMainKeyPressPatch` | `ClientMain.OnKeyPress` | typed characters, which reach nothing else - see [Typed characters](#typed-characters) |
+| `GuiManagerHoverSlotPatch` | `GuiManager.OnMouseMoveOver` | keep the item tooltip alive over our slots |
+
+The last one is worth a sentence. `GuiManager.OnMouseMove` clears the hovered slot on every single
+move and lets the vanilla dialogs claim it back; a slot of ours is in none of them, so the tooltip
+appeared once and vanished on the next pixel of movement. The prefix sets the flag that says "a slot
+is hovered" while the cursor is over one of ours, and does nothing at all otherwise. It checks that
+its target method and field exist before it patches, so a game update that renames either turns the
+tooltip off rather than taking the client down.
+
+If several mods each set this up anyway, you would get one Harmony instance per mod registering the
+same prefixes on the same methods, and one `UIManager` per mod all subscribed to the same mouse
+events while `UIManager.Current` - a static - only ever points at the last one created.
 
 Bundling a copy of the assembly is worse. The game loads mod assemblies per path
 (`Assembly.UnsafeLoadFrom`), so two copies mean two sets of types with the same names: `UIControl`
@@ -215,10 +259,31 @@ renderer therefore passes an explicit z:
 |---|---|
 | unfocused | 50 - a vanilla dialog covers us |
 | focused | 10000 - clear of anything vanilla stacks |
-| overlay (popups) | 10100 - above the dialog it belongs to |
+| overlay (popups) | 11000 - above the dialog it belongs to, its slot numbers included |
 
 A focused dialog therefore also covers the HUD elements, because vanilla draws dialogs and HUDs in
 the same renderer.
+
+### Depth inside one dialog
+
+Item stacks are not in the Cairo surface - they are drawn per frame, in front of it. How far in
+front is not a matter of taste: the game draws a stack's count with
+`Render2DLoadedTexture(..., posZ + 100)`, a hundred nearer than the stack it belongs to, so
+anything meant to cover a stack has to clear it by **more than a hundred** or the model lands in
+front while the number stays behind. That is what "the count of the slot underneath printed over
+the item on the cursor" is.
+
+The offsets are constants on `CustomDialogElement`, relative to `SurfaceRenderZ`:
+
+| constant | value | what sits there |
+|---|---|---|
+| `SlotItemZOffset` | 10 | a stack in a slot |
+| `StackSizeZOffset` | 100 | the count that stack draws next to itself |
+| `HeldItemZOffset` | 370 | the stack on the cursor - vanilla's own gap is 360, for this reason |
+| `TooltipZOffset` | 150 | the item tooltip, which `GuiElementItemstackInfo` lifts another 1000 |
+
+The overlay band's thousand above `FocusedZ` is the same arithmetic one level up: a popup only a
+hundred above its dialog would have the slot counts of the grid underneath printed through it.
 
 ## Rendering
 

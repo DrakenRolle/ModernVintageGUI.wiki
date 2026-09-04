@@ -11,6 +11,17 @@ Every control in the framework. For the rules behind sizes and positions see
 * [ButtonControl](#buttoncontrol)
 * [ContextMenuControl and ContextMenuItem](#contextmenucontrol-and-contextmenuitem)
 * [TitleBarControl](#titlebarcontrol)
+* [CheckboxControl](#checkboxcontrol)
+* [TextInputControl](#textinputcontrol)
+* [ProgressBarControl](#progressbarcontrol)
+* [TabsControl](#tabscontrol)
+* [ImageControl](#imagecontrol)
+* [ColorPickerControl](#colorpickercontrol)
+* [DropdownControl and DropdownItem](#dropdowncontrol-and-dropdownitem)
+* [ItemTypeSelectorControl](#itemtypeselectorcontrol)
+* [InventoryGridControl and ItemSlotControl](#inventorygridcontrol-and-itemslotcontrol)
+* [PopupHost](#popuphost)
+* [GuiIcons](#guiicons)
 
 ---
 
@@ -113,6 +124,33 @@ The blur reads the pixel buffer directly, so a control tree always has to be dra
 its own surface. Compositing several trees onto a shared canvas with a context transform smears the
 blur across the neighbours.
 
+### Clipping and scrolling
+
+Any container can cut what its children draw at its own edge, and grow a vanilla styled scrollbar
+on either axis:
+
+```csharp
+panel.Size = new PointD(300, 200);
+panel.IsAutoSize = false;
+panel.EnableVerticalScrollbar = true;   // switches ClipsChildren on with it
+```
+
+| member | meaning |
+|---|---|
+| `ClipsChildren` | cut children at the **padding box**. On by itself for a fixed size viewport |
+| `EnableVerticalScrollbar`, `EnableHorizontalScrollbar` | the bars, dragged or turned by the wheel |
+| `ScrollOffset`, `MaxScrollOffset` | how far the content is moved, in device pixels |
+| `ContentSize`, `ViewportSize` | what the children measured to, and what is on screen of it |
+
+Switching a bar on switches clipping on, because scrolling without it just draws the content over
+whatever surrounds the container. Switching the last bar off again does **not** switch clipping off:
+it may have been wanted on its own.
+
+The children live in the viewport rather than the whole padding box, so the strip a bar occupies is
+not theirs to be stretched into. The container still measures its content in full - that measurement
+is what tells it whether there is anything to scroll - so a scrolling container needs a size of its
+own: an auto-sizing one grows to fit its content and there is nothing left to scroll.
+
 ---
 
 ## TextLabelControl
@@ -155,8 +193,10 @@ With the cursor on the first one:
 
 ![The same buttons, the upper one hovered](https://raw.githubusercontent.com/DrakenRolle/ModernVintageGUI/master/docs/images/readme-buttons-hover.png)
 
-A button is an atomic hit target - its parts never receive the events themselves - and it forces
-its parts to its own size in three layout overrides, which is the pattern to copy for any composite.
+A button is an atomic hit target - its parts never receive the events themselves - and it sizes
+and places its parts in one `LayoutParts()` called from all three layout overrides, which is the
+pattern to copy for any composite. One method rather than three copies: the three passes have to
+agree on where the caption sits, and three copies of that arithmetic are three chances to disagree.
 
 It is focusable, so Tab reaches it and Enter or Space raises the same `Clicked` you subscribed to.
 Focus draws a fourth overlay in the game's highlight colour rather than changing one of the
@@ -171,6 +211,35 @@ a control auto-sizing rather than zero sized:
 button.Size = new PointD(150, 150);
 button.IsAutoSize = false;
 ```
+
+### An icon on a button
+
+```csharp
+var button = new ButtonControl(_Name: "open");
+button.Text = "Open a menu";
+button.IconName = GuiIcons.MenuIcon;              // one of the game's own icons
+button.IconAsset = new AssetLocation("mymod:textures/icons/gear.svg");   // or your own SVG
+```
+
+| property | meaning |
+|---|---|
+| `IconName` | a name from [GuiIcons](#guiicons). Unknown names draw nothing and warn once |
+| `IconAsset` | an SVG from your mod, drawn instead of `IconName` when both are set |
+| `UnscaledIconSize` | a fixed icon size. 0, the default, derives one from the button |
+| `IconHeightFraction` | that derived size, as a share of the button height. 0.6 |
+| `UnscaledIconInset` | room left of the icon and between icon and caption |
+| `ShowEmboss` | the raised light and dark edges. Off leaves the plain frame |
+
+Icon and caption are centred **together**, not each in its own half: the pair is measured, the pair
+is placed, so a button with an icon still looks centred. Which is worth spelling out, because it is
+where this went wrong twice. `base.CalculateAllPositions()` ends in `NormalizeChildrenByDelta()`,
+which overwrites a child's **size** but not its position - so a caption given a narrower box to
+centre itself in gets its full width back afterwards and ends up drawn off to one side. The caption
+keeps the full width and only its `Position` is shifted, which survives that pass.
+
+`ShowEmboss = false` is what a dense panel wants. The vanilla emboss is a light stroke around every
+button, and a dozen of them in a small space is a grid of white lines - the first thing a mod
+developer looking at a packed dialog asked to be able to turn off.
 
 ---
 
@@ -304,6 +373,386 @@ Drawn to match `GuiElementDialogTitleBar` step for step, including its quirks: t
 stroke is in raw pixels while everything around it scales, and the soft edge comes from blurring the
 surface after the stroke rather than from a gradient. The two icons are drawn by the game's own
 `IconUtil`, so they are the same shapes vanilla uses rather than a lookalike.
+
+---
+
+## CheckboxControl
+
+A box the player switches on and off, with an optional caption beside it.
+
+```csharp
+var box = new CheckboxControl("Show advanced options", isChecked: true);
+box.CheckedChanged += (s, isChecked) => settings.ShowAdvanced = isChecked;
+```
+
+| member | meaning |
+|---|---|
+| `IsChecked` | setting it raises `CheckedChanged` too, so code and clicks look the same to a handler |
+| `Text` | the caption. Empty leaves a bare box |
+| `CheckedChanged` | `EventHandler<bool>` |
+
+Drawn the way `GuiElementSwitch` draws itself: a sunken square, and when it is on an inner square
+filled with the water pattern the game uses for exactly this. The whole control is the hit target,
+caption included - a checkbox whose label does not toggle it is a small daily annoyance.
+
+---
+
+## TextInputControl
+
+A single line field: a search box, a name, a number.
+
+```csharp
+var search = new TextInputControl(_Name: "search");
+search.PlaceholderText = "Search items...";
+search.TextChanged  += (s, text) => Filter(text);
+search.EnterPressed += (s, text) => Submit(text);
+```
+
+| member | meaning |
+|---|---|
+| `Text` | setting it puts the caret at the end and raises `TextChanged` |
+| `PlaceholderText` | shown greyed while the field is empty |
+| `MaxLength` | 0 for no limit |
+| `IsPassword` | draw dots instead of the characters |
+| `CharacterFilter` | `Func<char, bool>`; return false to reject a character. Digits only, say |
+| `TextChanged`, `EnterPressed` | both `EventHandler<string>` |
+
+Characters arrive through `UIControl.KeyPress`, which exists only because of
+`ClientMainKeyPressPatch` - the game does not offer typed characters to anything that is not one of
+its own dialogs. `KeyDown` is not a substitute: it carries a raw key code, so it cannot tell an "a"
+from an "A" and cannot produce an umlaut at all. See
+[Input, Focus and Rendering](Input-Focus-and-Rendering) for the patch.
+
+The field asks for every key while it is focused (`WantsAllKeyboardInput`), so typing an E does not
+open the inventory in the middle of a word. Escape still leaves.
+
+Not there yet: selecting a range, cut and paste, and a blinking caret. The caret is solid on
+purpose - blinking means redrawing the dialog surface twice a second for a two pixel bar.
+
+---
+
+## ProgressBarControl
+
+A bar that fills up: a furnace burning down, a recipe in progress, a loading step.
+
+```csharp
+var bar = new ProgressBarControl(_Name: "burn");
+bar.Min = 0;
+bar.Max = burnDurationSeconds;
+bar.Text = "Burning";
+bar.Value = remaining;
+```
+
+| member | meaning |
+|---|---|
+| `Value` | clamped into `Min`..`Max`; raises `ValueChanged` |
+| `Min`, `Max`, `Fraction` | the range, and where the bar stands in it as 0..1 |
+| `BarColor` | the fill. The game's health red by default |
+| `RightToLeft` | fill from the other end, for something draining |
+| `Text` | drawn centred over the bar. Empty draws none |
+
+Drawn like `GuiElementStatbar` - a dark trough with a raised bevel and a filled bar over the part
+that is done - because that is the bar players already read as "how far along is this".
+
+Nothing here polls. Set `Value` from a tick listener or from the change events of whatever it is
+measuring: a control that reads the world every frame keeps redrawing a dialog nobody is looking at.
+
+---
+
+## TabsControl
+
+A row of tabs with one page showing at a time.
+
+```csharp
+var tabs = new TabsControl();
+tabs.AddTab("Input", inputPanel);
+tabs.AddTab("Output", outputPanel);
+tabs.SelectionChanged += (s, e) => capi.ShowChatMessage("Now on " + e.Page.Caption);
+```
+
+| member | meaning |
+|---|---|
+| `AddTab(caption, content)` | returns the `TabPage`. `content` may be null |
+| `Tabs`, `SelectedIndex`, `SelectedTab` | |
+| `Select(index)` | what a click does, from code |
+| `SelectionChanged` | `TabSelectedEventArgs` with `Page` and `Index` |
+
+The pages belong to the control, which is the part that makes it worth having: adding a tab and
+adding what is on it is one call, and showing and hiding them is then nobody's job. A caller who
+wants the pages arranged somewhere else can still have that - pass null content and listen on
+`SelectionChanged`.
+
+---
+
+## ImageControl
+
+An SVG icon or a texture from any mod's assets, scaled into the space it is given.
+
+```csharp
+var logo = new ImageControl(new AssetLocation("mymod:textures/gui/logo.svg"));
+logo.Size = new PointD(64, 64);
+logo.IsAutoSize = false;
+
+var gear = new ImageControl(_Name: "gear") { IconName = GuiIcons.MenuIcon };
+```
+
+| property | meaning |
+|---|---|
+| `Asset` | the file to draw. Wins over `IconName` |
+| `IconName` | a name from [GuiIcons](#guiicons) - one of the game's own icons |
+| `IconColor` | icons are drawn in a single colour, so this is it |
+| `Fit` | `Contain` (default), `Cover`, `Fill` or `None` |
+| `Opacity` | 0 to 1 |
+
+A broken or missing icon draws nothing and is remembered as broken rather than being retried every
+frame. This is not caution for its own sake: `IconUtil.DrawIconInt` runs whatever renderer another
+mod registered under that name, and one of the game's own - the waypoint map layer's - throws when
+it is asked to draw outside the map. An icon gallery that walks every registered name would take the
+client down with it.
+
+---
+
+## ColorPickerControl
+
+A square for saturation and brightness, a strip of hues beside it, and a swatch showing what came
+out.
+
+```csharp
+var picker = new ColorPickerControl(_Name: "tint");
+picker.SelectedColor = new ElementColor(0.2, 0.6, 1.0, 1.0);
+picker.ColorChanged += (s, color) => preview.BackgroundColor = color;
+```
+
+| member | meaning |
+|---|---|
+| `SelectedColor` | setting it moves the marks to match |
+| `Hue`, `Saturation`, `Brightness` | the same pick as three 0..1 numbers |
+| `ColorChanged` | `EventHandler<ElementColor>` |
+| `FromHsv`, `ToHsv` | static, for storing a colour as numbers |
+
+Pressing inside either part captures the mouse, so a drag keeps working when the cursor leaves the
+control - letting go of a colour halfway through because the pointer slipped over the edge is what
+makes a picker feel broken.
+
+Mouse coordinates in the event arguments are **screen** coordinates while `Position` and `Size` are
+dialog local, and a hit test that forgets to convert simply never matches. Worth repeating here
+because it is the bug this control shipped with: the picker drew correctly and ignored every click.
+
+---
+
+## DropdownControl and DropdownItem
+
+A closed box showing the current selection, and a list that opens under it. Entries can be text,
+text with an icon, or an item stack.
+
+```csharp
+var dd = new DropdownControl(_Name: "mode");
+dd.PlaceholderText = "Pick a mode";
+dd.SetItems(new[]
+{
+    new DropdownItem("Fastest", value: Mode.Fast),
+    new DropdownItem("Cheapest", value: Mode.Cheap, iconName: GuiIcons.Dice)
+});
+
+dd.SelectionChanged += (s, e) => Apply((Mode)e.Value!);
+```
+
+An item picker is the same control with stacks instead of strings:
+
+```csharp
+dd.SetItems(stacks.Select(stack => new DropdownItem(stack)));
+dd.MaxVisibleItems = 8;                  // scroll after eight rows
+```
+
+| member | meaning |
+|---|---|
+| `SetItems(items)` | replaces the entries. Keeps the selection if that entry is still in the list |
+| `Items`, `SelectedIndex`, `SelectedItem`, `SelectedValue`, `SelectedStack` | |
+| `Select(index)`, `SelectByValue(value)` | |
+| `PlaceholderText` | shown in the closed box while nothing is selected |
+| `MaxVisibleItems` | rows before the list scrolls. 0 = unlimited |
+| `MaxListHeight` | the same limit in author units. 0 = unlimited. The stricter of the two wins |
+| `RowStyle` | `Auto`, `Menu` or `ItemList` |
+| `Open()`, `Close()`, `Toggle()`, `IsOpen` | |
+| `SelectionChanged` | `DropdownSelectionEventArgs` with `Item`, `Index` and `Value` |
+
+Whatever those limits are set to, the list is still cut down to what fits on the screen when it
+opens - a popup taller than the window cannot be placed anywhere sensible.
+
+### The two row styles
+
+`Auto`, the default, gives a list built from item stacks the handbook look and everything else the
+menu look. Both sets of measurements are taken from the game rather than chosen:
+
+| | `Menu` | `ItemList` |
+|---|---|---|
+| from | `GuiElementListMenu` | the survival handbook's Blocks and Items page |
+| row height | 30 | 25 plus 4 above and below |
+| row spacing | 0 | 10 |
+| icon | only where there is one | always a column, 25 wide |
+
+An item is drawn at the slot ratio the game uses - a stack renders larger than its nominal size, so
+asking for the row height gives an icon that overflows the row. `ItemList` asks for
+`rowHeight * 25.6/48`, the ratio between vanilla's item size and its slot size, which is what makes
+the icon sit inside the row instead of on top of it.
+
+The highlight covers the whole row, icon and caption both, and bleeds over the item's margin to do
+it. A highlight that stops at the text is the one thing a mod developer looking at this called out.
+
+### Item entries
+
+`new DropdownItem(stack)` takes its caption from the stack and brings the game's own item tooltip
+with it - the entry implements `IItemTooltipSource`, so hovering it shows what hovering the item in
+a chest shows. Stack sizes are not drawn: an entry is a type on offer, not an amount held.
+
+The list is a `CustomDialogElement` of its own in the overlay band, for the same reason a context
+menu is - see [PopupHost](#popuphost).
+
+---
+
+## ItemTypeSelectorControl
+
+A slot that picks an item **type** rather than holding an item: a filter, a recipe output, "what
+should this machine make".
+
+```csharp
+var picker = new ItemTypeSelectorControl(_Name: "filter");
+picker.SetTypes(ItemTypeSelectorControl.CollectVariants(capi, new AssetLocation("game:plank")));
+picker.AllowEmpty = true;
+picker.SelectionChanged += (s, e) => SetFilter(e.Code);
+```
+
+| member | meaning |
+|---|---|
+| `SetTypes(stacks)` / `SetTypes(collectibles)` | the types on offer |
+| `SelectedItemType`, `SelectedCode`, `SelectedCollectible`, `SelectedIndex` | |
+| `Select(index)`, `SelectByCode(code)` | |
+| `AllowEmpty`, `EmptyText` | offer an entry that clears the pick. Off by default |
+| `MaxVisibleItems`, `MaxListHeight` | as on the dropdown |
+| `CollectVariants(capi, baseCode)` | static: every variant of one block or item |
+| `SelectionChanged` | `ItemTypeSelectedEventArgs` with `Stack` and `Code` |
+
+`SelectedCode` is what a mod usually stores and reloads - an `AssetLocation` survives a restart,
+an `ItemStack` does not.
+
+It looks like an inventory slot on purpose - that is what a player reads as "an item goes here" -
+but nothing can be dropped into it and nothing taken out. The square really **is** an
+`ItemSlotControl`, so the frame, the hover ring and the tooltip are the real ones; what it holds is
+a dummy slot.
+
+That it is its own control rather than a mode of `ItemSlotControl` is deliberate. A slot's whole job
+is to be one end of a stack move, and a type picker is not one. Giving a real slot a mode in which
+its inventory is a fiction is exactly how a grid ends up conjuring items - the two want different
+things and only share a look.
+
+---
+
+## InventoryGridControl and ItemSlotControl
+
+A grid of slots onto a **real** inventory, and the single slot it is built from. Because the
+inventory is real, the whole page on [Inventories](Inventories) is about what that means and how to
+own one - this is the control side of it.
+
+```csharp
+var grid = new InventoryGridControl(columns: 6, _Name: "crate");
+grid.SetInventory(ModInventoryAccess.ForBlock(capi, pos, be.Inventory));
+
+grid.ItemPutIn += (s, e) => capi.ShowChatMessage(e.After.GetName() + " went in");
+```
+
+| member | meaning |
+|---|---|
+| `Columns`, `Rows`, `Slots` | |
+| `SetSlotCount(n)` | slots without an inventory behind them, for a layout probe |
+| `SetInventory(access)` | bind it to an inventory. See [Inventories](Inventories) |
+| `Inventory` | what it is bound to, or null |
+| `SingleSlot(name)` | static: the 1x1 case, with its own inventory |
+| `InternalInventoryName(dialog, control)` | the id a grid derives for an inventory of its own |
+| `UnscaledInset` | the room the outermost hover rings need. Part of the content, not padding |
+| `SlotClicked`, `SlotEnter` | the mouse on a slot, with the `ItemSlotControl` and the index |
+| `SlotChanged`, `ItemPutIn`, `ItemTakenOut` | what actually moved. See [Inventories](Inventories) |
+
+`ItemSlotControl` draws one slot: the vanilla frame, the stack, its count, and the hover ring.
+
+| member | meaning |
+|---|---|
+| `Slot` | the `ItemSlot` it shows |
+| `IsHighlighted` | the ring, for marking a slot from code |
+| `SlotIndex` | its place in the inventory |
+| `UnscaledSlotSize`, `UnscaledSlotPadding`, `UnscaledItemSize` | 48, 3 and 25.6, from the game |
+| `UnscaledHighlightReach` | how far the ring reaches past the slot, stroke included |
+
+It implements `IItemTooltipSource`, which is what puts the game's own item tooltip on it.
+
+The item and its count are **not** drawn on the dialog surface. They are stacks, so they are drawn
+per frame in `GenerateInteractiveRenderData` at a depth above the surface - the frame is on the
+surface, what sits in it is not. Depth is also why the count of a hovered slot used to appear over
+the stack on the cursor: the game draws a stack size 100 units nearer than its stack, so the carried
+one has to clear that by more than 100. The constants that keep those layers apart are on
+`CustomDialogElement` and listed under
+[Input, Focus and Rendering](Input-Focus-and-Rendering).
+
+---
+
+## PopupHost
+
+The panel machinery behind the context menu, the dropdown and the type selector. Reach for it when
+a control of yours has to show something that must not be clipped by the dialog it lives in.
+
+```csharp
+private readonly PopupHost _popup;
+
+_popup = new PopupHost(owner: this, content: _listBox, name: Name, padding: 1);
+
+_popup.Open();     // false when the control is not in a shown dialog yet
+_popup.Close();
+```
+
+| member | meaning |
+|---|---|
+| `Open()`, `Close()`, `Toggle()`, `IsOpen` | |
+| `Dialog` | the `CustomDialogElement` behind it, once opened at least once |
+| `Opened` | raised after the panel is shown and placed |
+
+The panel is a dialog of its own in the overlay render band rather than a child of the host, and
+that is the whole point: a panel drawn inside its host is clipped by the host's surface, so a list
+opening at the bottom edge of a dialog is cut off exactly where it needs the room. `Open()` places
+it under the owner, or above it when there is no room below.
+
+The content stays yours. Fill it and resize it while the panel is closed, then show it again.
+
+The `padding` argument is not cosmetic: a frame drawn with a stroke has half of that stroke outside
+its own box, and without room for that half the popup surface clips it away.
+
+---
+
+## GuiIcons
+
+The game's icons, by name, for `ButtonControl.IconName` and `ImageControl.IconName`.
+
+```csharp
+button.IconName = GuiIcons.MenuIcon;    // a constant, so a typo is a build error
+
+GuiIcons.Register(capi, "gear", new AssetLocation("mymod:textures/icons/gear.svg"));
+button.IconName = "gear";
+```
+
+| member | meaning |
+|---|---|
+| constants | shortcuts for the built-in names - `Apple`, `Dice`, `MenuIcon`, ... |
+| `Register(capi, name, svg)` | add one of your own from an SVG asset |
+| `Register(capi, name, renderer)` | or from a draw method, for something computed |
+| `BuiltIn` | the game's own names, found by reflection over `IconUtil`'s `Draw*_svg` methods |
+| `Available(capi)` | those plus everything anyone has registered |
+| `Exists(capi, name)`, `IsCustom(capi, name)` | |
+
+It is a shortcut, not a gate. `Exists` never stops an icon being drawn - a name it does not know is
+still handed to the game, because another mod may have registered it after this list was taken.
+Nothing here has to be extended to use a new icon: `IconUtil.CustomIcons` is a public dictionary and
+`Register` writes into it, which is the same door the game uses for its own.
+
+An unknown name warns **once** into the log rather than every frame. `DrawIconInt` fails silently,
+so without that warning a mistyped icon name looks like a control that simply refuses to draw one.
 
 ---
 
